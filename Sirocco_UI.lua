@@ -20,6 +20,8 @@ local TextService      = game:GetService("TextService")
 local Lighting         = game:GetService("Lighting")
 local HttpService      = game:GetService("HttpService")
 
+local TweenService     = game:GetService("TweenService")
+
 local Sirocco = {}
 Sirocco.__index = Sirocco
 
@@ -581,6 +583,13 @@ end
 
 local function hexOf(c) return "#" .. string.upper(c:ToHex()) end
 
+-- nomes de icone de outras bibliotecas (Lucide etc.) apontando para os icones embutidos
+local ICON_ALIAS = {
+    swords = "target", sword = "target", crosshair = "target", aim = "target", aimbot = "target",
+    skull = "user", player = "user", players = "user", character = "user", smile = "user", face = "user",
+    wind = "volleyball", ball = "volleyball", cog = "settings", gear = "settings", folder = "configs", view = "eye",
+}
+
 --------------------------------------------------------------------------------
 -- janela
 --------------------------------------------------------------------------------
@@ -653,6 +662,11 @@ function Sirocco.new(opts)
         main.Visible = v > 0.002 or self.open
     end)
     self.dpi = 1
+    pcall(function() -- telas pequenas (celular): encolhe o menu para caber
+        local vp = workspace.CurrentCamera.ViewportSize
+        local fit = math.min(1, (vp.X - 16) / L.menuW, (vp.Y - 16) / L.menuH)
+        if fit < 1 then self.dpi = clamp(fit, 0.5, 1) end
+    end)
     self.openScale = Spring.new(0, 260, 21, function(v)
         self.openScaleValue = v
         self.mainScale.Scale = (0.9 + 0.1 * v) * self.dpi
@@ -672,6 +686,9 @@ function Sirocco.new(opts)
     self:_buildRail()
     self:_buildInput()
     self:_buildBlur()
+    if opts.mobileButton ~= false and UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
+        self:_buildMobileButton()
+    end
 
     -- paginas fixas: settings ------------------------------------------------------
     self.settingsTab = Tab._new(self, opts.interfaceName or "Interface", nil, true)
@@ -797,6 +814,73 @@ function Sirocco:Notify(text)
     task.delay(2.6, function()
         if self._noticeAt == stamp then self.noticeT:to(0) end
     end)
+end
+
+-- aviso empilhado no canto inferior direito (aceita texto longo, quebra a linha)
+function Sirocco:Toast(text, duration)
+    duration = tonumber(duration) or 4
+    if not self.toastHolder then
+        self.toastOrder = 0
+        local holder = frame({
+            Name = "Toasts", AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16),
+            Size = px(300, 0), AutomaticSize = Enum.AutomaticSize.Y, ZIndex = 80,
+        }, self.gui)
+        new("UIListLayout", {
+            Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+            HorizontalAlignment = Enum.HorizontalAlignment.Right,
+        }, holder)
+        self.toastHolder = holder
+    end
+    self.toastOrder = self.toastOrder + 1
+    local box = new("CanvasGroup", {
+        Name = "Toast", BackgroundColor3 = mixColor(COL.panel, COL.white, 0.04), BackgroundTransparency = 0.04,
+        BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        LayoutOrder = self.toastOrder, GroupTransparency = 1,
+    }, self.toastHolder)
+    corner(box, L.cardR)
+    stroke(box, COL.white, TR.edge, 1)
+    padding(box, 10, 14, 10, 14)
+    local label = textLabel(box, { Text = tostring(text), Truncate = false, Size = UDim2.new(1, 0, 0, 0) })
+    label.TextWrapped = true
+    label.AutomaticSize = Enum.AutomaticSize.Y
+    label.TextYAlignment = Enum.TextYAlignment.Top
+    TweenService:Create(box, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
+    task.delay(duration, function()
+        if not box.Parent then return end
+        local t = TweenService:Create(box, TweenInfo.new(0.25), { GroupTransparency = 1 })
+        t:Play()
+        t.Completed:Once(function() box:Destroy() end)
+    end)
+end
+
+-- botao flutuante para abrir/fechar o menu em celular (sem teclado)
+function Sirocco:_buildMobileButton()
+    local btn = new("TextButton", {
+        Name = "MobileToggle", Text = "", AutoButtonColor = false, BorderSizePixel = 0,
+        BackgroundColor3 = COL.panel, BackgroundTransparency = 0.12, Position = px(12, 64), Size = px(44, 44), ZIndex = 90,
+    }, self.gui)
+    corner(btn, L.cardR)
+    stroke(btn, COL.white, TR.edge, 1)
+    if self.assets.logo then
+        local img = new("ImageLabel", { BackgroundTransparency = 1, Image = self.assets.logo, ImageColor3 = self.accent, Size = px(24, 24), Position = px(10, 10), ZIndex = 91 }, btn)
+        self:_accentUser(function(c) img.ImageColor3 = c end)
+    else
+        textLabel(btn, { Text = (self.name or "s"):sub(1, 1):upper(), Kind = "title", XAlign = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1), ZIndex = 91 })
+    end
+    btn.InputBegan:Connect(function(input)
+        if not pressInput(input) then return end
+        local start, origin, moved = input.Position, btn.Position, false
+        self:_beginDrag(function(pos)
+            local dx, dy = pos.X - start.X, pos.Y - start.Y
+            if moved or math.sqrt(dx * dx + dy * dy) > 8 then
+                moved = true
+                btn.Position = UDim2.new(origin.X.Scale, origin.X.Offset + dx, origin.Y.Scale, origin.Y.Offset + dy)
+            end
+        end, function()
+            if not moved then self:SetOpen(not self.open) end
+        end)
+    end)
+    self.mobileButton = btn
 end
 
 function Sirocco:_setTabName(name, animate)
@@ -956,7 +1040,7 @@ function Sirocco:_addRailTile(tab)
     local innerW = L.railW - L.railPad * 2
     local tile = frame({ Name = tab.name, Position = px(0, y), Size = px(innerW, L.tile), BackgroundColor3 = COL.white, BackgroundTransparency = 1, ZIndex = 3 }, self.railInner)
     corner(tile, L.itemR)
-    local asset = self.assets[tab.icon or ""]
+    local asset = self.assets[ICON_ALIAS[tab.icon or ""] or tab.icon or ""]
     local icon, ink
     if asset then
         icon = new("ImageLabel", { BackgroundTransparency = 1, Image = asset, ImageColor3 = COL.muted, Size = px(18, 18), Position = px(L.tile / 2 - 9, L.tile / 2 - 9), ZIndex = 4 }, tile)
@@ -1280,8 +1364,12 @@ function Sirocco:_openDropdown(cfg)
     local pad, itemPad = 6, 12
     local fpos, fsize = cfg.field.AbsolutePosition, cfg.field.AbsoluteSize
     local fw, fh = fsize.X, fsize.Y
-    local body = L.ddItemH * count + pad * 2
+    local full = L.ddItemH * count + pad * 2
     local screen = self.gui.AbsoluteSize
+    -- lista longa: limita a altura (7 itens ou o que couber na tela) e rola
+    local cap = math.min(L.ddItemH * 7 + pad * 2, math.max(screen.Y - 16 - fh, L.ddItemH * 2 + pad * 2))
+    local body = math.min(full, cap)
+    local scrolls = full > body
     local upward = fpos.Y + fh + body > screen.Y - 8
     local total = fh + body
 
@@ -1311,6 +1399,16 @@ function Sirocco:_openDropdown(cfg)
     fieldHit.MouseButton1Click:Connect(function() self:_closePopup() end)
 
     local innerY = upward and pad or (fh + pad)
+    local rowsParent = content
+    if scrolls then
+        rowsParent = new("ScrollingFrame", {
+            Name = "List", BackgroundTransparency = 1, BorderSizePixel = 0,
+            Position = px(0, upward and 0 or fh), Size = px(fw, body), CanvasSize = px(0, full),
+            ScrollBarThickness = 3, ScrollBarImageColor3 = COL.white, ScrollBarImageTransparency = TR.ring,
+            ScrollingDirection = Enum.ScrollingDirection.Y, VerticalScrollBarInset = Enum.ScrollBarInset.None, ZIndex = 2,
+        }, content)
+        innerY = pad -- dentro da lista as linhas comecam no topo dela
+    end
     local rows = {}
     local innerW = fw - pad * 2
     local multi = cfg.picked ~= nil
@@ -1323,7 +1421,7 @@ function Sirocco:_openDropdown(cfg)
 
     local pillGlide, pillFrame, inks
     if not multi then
-        pillFrame = frame({ Name = "Pill", BackgroundColor3 = COL.white, BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 6, Size = px(innerW, L.ddItemH) }, content)
+        pillFrame = frame({ Name = "Pill", BackgroundColor3 = COL.white, BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 6, Size = px(innerW, L.ddItemH) }, rowsParent)
         corner(pillFrame, L.itemR)
         inks = {}
         for i, name in ipairs(items) do
@@ -1338,7 +1436,7 @@ function Sirocco:_openDropdown(cfg)
     end
 
     for i = 1, count do
-        local row = frame({ Name = "Item" .. i, Position = px(pad, innerY + (i - 1) * L.ddItemH), Size = px(innerW, L.ddItemH), BackgroundColor3 = COL.white, BackgroundTransparency = 1, ZIndex = 3 }, content)
+        local row = frame({ Name = "Item" .. i, Position = px(pad, innerY + (i - 1) * L.ddItemH), Size = px(innerW, L.ddItemH), BackgroundColor3 = COL.white, BackgroundTransparency = 1, ZIndex = 3 }, rowsParent)
         corner(row, L.itemR)
         local r = { row = row, hover = 0, alpha = 0 }
         local textX = itemPad
@@ -2427,9 +2525,20 @@ function Card:Divider()
     return row
 end
 
-function Card:Label(text)
-    local row = self:_row(text, 28, "Frame")
-    textLabel(row, { Text = text, Color = COL.muted, Size = UDim2.fromScale(1, 1) })
+function Card:Label(text, wrap)
+    local height = 28
+    if wrap then
+        local ok, v = pcall(function() return TextService:GetTextSize(text, TEXT_SIZE.body, Enum.Font.Gotham, Vector2.new(228, 10000)) end)
+        height = (ok and v and v.Y or 16) + 14
+    end
+    local row = self:_row(text, height, "Frame")
+    local l = textLabel(row, { Text = text, Color = COL.muted, Size = UDim2.fromScale(1, 1), Truncate = not wrap })
+    if wrap then
+        l.TextWrapped = true
+        l.TextYAlignment = Enum.TextYAlignment.Top
+        l.Position = px(0, 6)
+        l.Size = UDim2.new(1, 0, 1, -6)
+    end
     return row
 end
 
@@ -2563,6 +2672,7 @@ function Sirocco:_buildSettings()
     local menu = tab:Card("Menu", "Section description", { side = "left" })
     local key = menu:Keybind("Menu key", { default = self.menuKey, stateless = true, flag = "sirocco:menu_key" })
     key.onBind = function(k) self.menuKey = k end
+    menu:Slider("UI scale", { min = 50, max = 150, default = clamp(round(self.dpi * 100), 50, 150), step = 5, format = "%.0f%%", flag = "sirocco:scale", callback = function(v) self:SetScale(v / 100) end })
 
     local look = tab:Card("Look", "Section description", { side = "right" })
     look:Color("Accent color", { default = self.accent, opacity = false, flag = "sirocco:accent", callback = function(c) self:SetAccent(c) end })
@@ -2648,10 +2758,28 @@ function Sirocco:CaptureConfig()
     return data
 end
 
-function Sirocco:ApplyConfig(data)
+-- depois de carregar uma config, dispara o callback de cada controle (quem usa a lib depende deles)
+local function refire(ctrl)
+    local k = ctrl.kind
+    if k == "checkbox" then
+        if ctrl.onColor and ctrl.color then pcall(ctrl.onColor, ctrl.color, ctrl.alpha) end
+        fire(ctrl, ctrl.value, ctrl.color, ctrl.alpha)
+    elseif k == "slider" or k == "input" then fire(ctrl, ctrl.value)
+    elseif k == "dropdown" then fire(ctrl, ctrl.index, ctrl.items[ctrl.index])
+    elseif k == "multi" then fire(ctrl, ctrl.picked)
+    elseif k == "color" then fire(ctrl, ctrl.color, ctrl.alpha)
+    elseif k == "keybind" then fire(ctrl, ctrl:IsActive())
+    elseif k == "card" then fire(ctrl, ctrl:Get())
+    end
+end
+
+function Sirocco:ApplyConfig(data, silent)
     for id, v in pairs(data or {}) do
         local ctrl = self.flags[id]
-        if ctrl and ctrl.deserialize then pcall(ctrl.deserialize, v) end
+        if ctrl and ctrl.deserialize then
+            local ok = pcall(ctrl.deserialize, v)
+            if ok and not silent then pcall(refire, ctrl) end
+        end
     end
 end
 
@@ -2881,6 +3009,11 @@ local GROUP_DESC = {
     Humanoid = "Walk speed", Movement = "Jump and fly", Autoguard = "Follow and predict", Boosters = "Performance",
     ["Auto Leg"] = "Switch foot by ball side", Environment = "World and players", ["Char Skin"] = "Copy a player look", Skybox = "Custom sky and preview",
     Character = "Quick actions", Utility = "Misc tools", Menu = "Interface options",
+    ["Auto Parry"] = "Parry when the ball is close", ["Parry Type"] = "Remote or keypress", ["Auto Spam"] = "Spam parry in clashes",
+    ["Manual Spam"] = "On-screen spam button", ["Usage Effects"] = "Flash and counters", ["Ball Trail"] = "Trail behind the ball",
+    ["Player Trail"] = "Trail behind you", ["Ball Colour"] = "Ball tint and rainbow", ["Ball Statistic"] = "Speed and peak panel",
+    ["Skin Changer"] = "Sword skin", Render = "No render and anti-lag", Detections = "Skip wasted parries", Immortality = "Server desync",
+    ["HUD and Alerts"] = "Overlay and warnings", Hotkeys = "Toggle from the keyboard",
 }
 
 local function keyFromName(n)
@@ -2934,21 +3067,24 @@ function Sirocco.Obsidian()
         local obj = { Value = ko.Default or "None", Mode = ko.Mode or "Toggle", Type = "KeyPicker", ctrl = ctrl, _clicks = {} }
         hook(obj, ctrl, nil, function(state) return state end)
         local base = ctrl.callback
-        ctrl.callback = function(state, key)
-            if typeof(key) == "EnumItem" then obj.Value = key.Name end
+        ctrl.callback = function(state)
             base(state)
+            obj.Value = ctrl.key and ctrl.key.Name or "None" -- Value sempre e o nome da tecla (nao o estado)
             for _, f in ipairs(obj._clicks) do pcall(f, state) end
         end
-        -- seletor de modo visivel (antes so existia no clique direito da tecla)
-        local modeCtrl = group.card:Dropdown("Modo da tecla", { items = { "Hold", "Toggle" }, default = (ko.Mode == "Hold") and 1 or 2, flag = idx .. "_Mode" })
-        modeCtrl.callback = function(_, name)
-            ctrl:SetMode(name)
-            obj.Mode = name
+        -- seletor de modo visivel (antes so existia no clique direito da tecla); NoModeSelector = true esconde
+        local modeCtrl
+        if not ko.NoModeSelector then
+            modeCtrl = group.card:Dropdown("Modo da tecla", { items = { "Hold", "Toggle" }, default = (ko.Mode == "Hold") and 1 or 2, flag = idx .. "_Mode" })
+            modeCtrl.callback = function(_, name)
+                ctrl:SetMode(name)
+                obj.Mode = name
+            end
         end
         local origSetMode = ctrl.SetMode
         function ctrl:SetMode(m)
             origSetMode(self, m)
-            modeCtrl:Set(m, true)
+            if modeCtrl then modeCtrl:Set(m, true) end
         end
         function obj:GetState() return ctrl:IsActive() end
         function obj:OnClick(fn) table.insert(self._clicks, fn) end
@@ -3075,11 +3211,51 @@ function Sirocco.Obsidian()
 
     function Group:AddDivider() self.card:Divider() return self end
 
-    function Group:AddLabel(text)
-        self.card:Label(text)
-        local lbl = { group = self }
-        function lbl:AddKeyPicker(idx, ko) return addKeyPicker(self.group, idx, ko, nil) end
-        function lbl:SetText() end
+    function Group:AddLabel(text, wrap)
+        local card = self.card
+        local row = card:Label(text, wrap == true)
+        local lbl = { group = self, text = text, entry = card.rowList[#card.rowList] }
+        -- o seletor (tecla/cor) ocupa a linha do proprio label, entao a linha de texto sai
+        function lbl:_dropRow()
+            if not self.entry then return end
+            for i, e in ipairs(card.rowList) do
+                if e == self.entry then table.remove(card.rowList, i) break end
+            end
+            pcall(function() self.entry.frame:Destroy() end)
+            self.entry = nil
+        end
+        function lbl:AddKeyPicker(idx, ko)
+            ko = ko or {}
+            ko.Text = ko.Text or self.text
+            if not ko.NoUI then self:_dropRow() end
+            addKeyPicker(self.group, idx, ko, nil)
+            return self
+        end
+        function lbl:AddColorPicker(cidx, co)
+            co = co or {}
+            local default = co.Default or Color3.new(1, 1, 1)
+            local cobj = { Value = default, Transparency = co.Transparency or 0, Type = "ColorPicker", _changed = {} }
+            self:_dropRow()
+            local cc = card:Color(co.Title or self.text, { default = default, alpha = 1 - cobj.Transparency, opacity = co.Transparency ~= nil, flag = cidx })
+            cc.callback = function(c, a)
+                cobj.Value, cobj.Transparency = c, 1 - a
+                if co.Callback then
+                    local ok, err = pcall(co.Callback, c, 1 - a)
+                    if not ok then warn("[Sirocco] erro no callback de '" .. tostring(cidx) .. "': " .. tostring(err)) end
+                end
+                for _, f in ipairs(cobj._changed) do pcall(f, c) end
+            end
+            function cobj:OnChanged(fn) table.insert(self._changed, fn) end
+            function cobj:SetValueRGB(c) cc:Set(c) end
+            function cobj:SetValue(c) if typeof(c) == "Color3" then cc:Set(c) end end
+            Options[cidx] = cobj
+            return self
+        end
+        function lbl:SetText(t)
+            self.text = tostring(t)
+            local tl = row:FindFirstChildOfClass("TextLabel")
+            if tl then tl.Text = self.text end
+        end
         return lbl
     end
 
@@ -3105,15 +3281,18 @@ function Sirocco.Obsidian()
 
     function Library:CreateWindow(opts)
         opts = opts or {}
-        win = Sirocco.new({ name = string.lower(opts.Title or "sirocco"), accentFrom = math.max(1, math.floor(#(opts.Title or "sirocco") / 2)), menuKey = Enum.KeyCode.RightShift, interfaceName = "Interface" })
+        local title = opts.Title or "sirocco"
+        local key = (typeof(opts.ToggleKeybind) == "EnumItem") and opts.ToggleKeybind or Enum.KeyCode.RightShift
+        win = Sirocco.new({ name = string.lower(title), accentFrom = opts.AccentFrom or math.max(1, math.floor(#title / 2)), menuKey = key, interfaceName = "Interface" })
         self.Window, self.Sirocco = Window, win
         return Window
     end
     function Library:Notify(o)
         if not win then return end
-        if type(o) == "string" then win:Notify(o) return end
+        if type(o) == "string" then win:Toast(o, 4) return end
         o = o or {}
-        win:Notify((o.Title or "") .. ((o.Title and o.Description) and ": " or "") .. (o.Description or ""))
+        local text = (o.Title or "") .. ((o.Title and o.Description) and ": " or "") .. (o.Description or "")
+        win:Toast(text, tonumber(o.Time) or 4)
     end
     function Library:SetNotifySide(side) self.NotifySide = side end
     function Library:SetDPIScale(n) if win and tonumber(n) then win:SetScale(tonumber(n) / 100) end end
